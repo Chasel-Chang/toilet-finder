@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1240e0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>附近免費廁所</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+/*
+VOICE: 實用、安靜，像一張好讀的路標
+IDEA: 公共設施指示牌——藍底白字，一眼看懂
+PICTURE: 地圖本身就是主畫面，清單是底部抽屜
+COLOUR and TYPE: 鈷藍 #1240e0 標題列、白底；免費=綠、收費=橘、未標示=灰；Noto Sans TC
+LAYOUT: 手機：地圖在上、清單在下；寬螢幕：左清單右地圖
+*/
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#111,#eef);--mute:light-dark(#5b6170,#9aa3b8);--line:light-dark(#e3e6ee,#232a3d);--zone:light-dark(#eef2ff,#141a2c);--blue:#1240e0;--free:#0a8f5a;--paid:#e0660f;--unk:#8a90a0}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans TC",system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;display:grid;grid-template-rows:auto 1fr;overflow:hidden}
+header{background:var(--blue);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header h1{font-size:20px;margin:0;line-height:1.1;flex:1}
+header h1 small{display:block;font-size:13px;font-weight:400;opacity:.85;margin-top:3px}
+button{font:inherit;cursor:pointer;border-radius:10px;min-height:44px;padding:0 14px;border:0}
+button:focus-visible,input:focus-visible+span{outline:3px solid #ffbf00;outline-offset:2px}
+.locate{background:#fff;color:var(--blue);font-weight:700}
+main{display:grid;grid-template-columns:360px 1fr;min-height:0}
+#map{min-height:0;z-index:0}
+aside{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+.filters{display:flex;gap:8px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--zone)}
+.chip{position:relative}
+.chip input{position:absolute;opacity:0}
+.chip span{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg);font-size:14px;cursor:pointer}
+.chip span{opacity:.5}
+.chip input:checked+span{opacity:1;border:2px solid currentColor;font-weight:700;background:color-mix(in srgb,currentColor 14%,var(--bg))}
+.chip input:checked+span::after{content:"✓";font-size:13px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
+#status{padding:10px 16px;font-size:14px;color:var(--mute);border-bottom:1px solid var(--line)}
+#list{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1}
+#list li{padding:12px 16px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:2px 10px;cursor:pointer}
+#list li:hover,#list li.on{background:var(--zone)}
+.nm{font-weight:700;display:flex;align-items:center;gap:8px}
+.dist{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--mute);font-size:14px;align-self:center}
+.tags{grid-column:1/-1;font-size:13px;color:var(--mute);display:flex;gap:6px;flex-wrap:wrap}
+.tags b{font-weight:500;background:var(--zone);border-radius:6px;padding:1px 7px;color:var(--ink)}
+.nav{grid-column:1/-1;margin-top:6px;display:none}
+li.on .nav{display:block}
+.nav a{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border-radius:10px;background:var(--blue);color:#fff;text-decoration:none;font-weight:700;font-size:14px}
+.empty{padding:24px 16px;color:var(--mute);font-size:15px}
+.foot{padding:8px 16px calc(8px + env(safe-area-inset-bottom));font-size:12px;color:var(--mute);border-top:1px solid var(--line)}
+.foot a{color:inherit}
+.leaflet-popup-content{font:14px/1.5 "Noto Sans TC",system-ui,sans-serif}
+.leaflet-popup-content a{font-weight:700}
+@media(max-width:760px){
+  main{grid-template-columns:1fr;grid-template-rows:55% 45%}
+  #map{grid-row:1}
+  aside{grid-row:2;border-right:0;border-top:1px solid var(--line)}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>附近免費廁所 <span style="font-size:12px;font-weight:400;opacity:.7">v4</span><small>自動搜尋地圖中心周圍 1.5～3 公里</small></h1>
+  <button class="locate" id="locate" type="button">◎ 定位我</button>
+</header>
+<main>
+  <aside>
+    <div class="filters">
+      <label class="chip" style="color:var(--free)"><input type="checkbox" id="fFree" checked><span><i class="dot" style="background:var(--free)"></i>免費</span></label>
+      <label class="chip" style="color:var(--unk)"><input type="checkbox" id="fUnk" checked><span><i class="dot" style="background:var(--unk)"></i>未標示</span></label>
+      <label class="chip" style="color:var(--paid)"><input type="checkbox" id="fPaid"><span><i class="dot" style="background:var(--paid)"></i>收費</span></label>
+      <label class="chip" style="color:var(--ink)"><input type="checkbox" id="fWc"><span>♿ 無障礙</span></label>
+    </div>
+    <div id="status">正在準備地圖…</div>
+    <ul id="list"></ul>
+    <div class="foot">資料來源：© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> 貢獻者（Overpass API）。「未標示」表示資料沒有註明是否收費，臺灣的公廁多數免費。</div>
+  </aside>
+  <div id="map"></div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const COL = {free:'#0a8f5a', paid:'#e0660f', unk:'#8a90a0'};
+const ENDPOINTS = ['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+const PER_TRY_MS = 12000;
+const MIN_ZOOM = 13;
+
+const start = (() => { try { return JSON.parse(localStorage.getItem('tf-view')) } catch(e){ return null } })() || {lat:24.1477, lng:120.6736, z:15};
+const map = L.map('map', {zoomControl:true}).setView([start.lat, start.lng], start.z);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
+const layer = L.layerGroup().addTo(map);
+
+let me = null, meMarker = null, items = [], selected = null, ctrl = null, timer = null, lastServer = 0;
+const cache = new Map();
+
+function status(t){ $('status').textContent = t; }
+
+function feeOf(t){
+  const f = (t['toilets:fee'] ?? t.fee ?? '').toLowerCase();
+  if (['no','free','0'].includes(f)) return 'free';
+  if (f && f !== 'unknown') return 'paid';
+  return 'unk';
+}
+function nameOf(t){
+  if (t.amenity === 'toilets') return t['name:zh'] || t.name || t.operator || '公共廁所';
+  const host = t['name:zh'] || t.name || ({fuel:'加油站',fast_food:'速食店',cafe:'咖啡店',restaurant:'餐廳',townhall:'公所',library:'圖書館',police:'派出所'}[t.amenity] || '設施');
+  return host + '（附設廁所）';
+}
+function tagsOf(t){
+  const out = [];
+  if (t.wheelchair === 'yes' || t['toilets:wheelchair'] === 'yes') out.push('♿ 無障礙');
+  if (t.changing_table === 'yes') out.push('親子尿布台');
+  if (t.unisex === 'yes') out.push('性別友善');
+  if (t.opening_hours) out.push(t.opening_hours === '24/7' ? '24 小時' : '開放：' + t.opening_hours);
+  if (t.access && !['yes','public'].includes(t.access)) out.push('限' + (t.access === 'customers' ? '消費者' : t.access));
+  return out;
+}
+function dist(a, b){
+  const R = 6371000, r = x => x*Math.PI/180;
+  const dLa = r(b.lat-a.lat), dLo = r(b.lng-a.lng);
+  const h = Math.sin(dLa/2)**2 + Math.cos(r(a.lat))*Math.cos(r(b.lat))*Math.sin(dLo/2)**2;
+  return 2*R*Math.asin(Math.sqrt(h));
+}
+const fmtD = m => m < 1000 ? Math.round(m) + ' m' : (m/1000).toFixed(1) + ' km';
+const navUrl = p => `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=walking`;
+
+async function query(){
+  if (map.getZoom() < MIN_ZOOM){ layer.clearLayers(); items = []; render(); status('請放大地圖以搜尋這一區的廁所'); return; }
+  const b = map.getBounds(), c = map.getCenter();
+  const half = dist(c, b.getNorthEast());
+  const R = Math.round(Math.min(3000, Math.max(1500, half)) / 250) * 250;
+  const lat = c.lat.toFixed(3), lng = c.lng.toFixed(3);
+  const bb = `${lat},${lng},${R}`;
+  if (cache.has(bb)){ items = cache.get(bb); draw(); return; }
+  const ar = `(around:${R},${lat},${lng})`;
+  const q = `[out:json][timeout:15];(nwr["amenity"="toilets"]${ar};nwr["toilets"="yes"]${ar};);out center tags 400;`;
+  if (ctrl) ctrl.abort();
+  const my = ctrl = new AbortController();
+  for (const [i, ep] of ENDPOINTS.entries()){
+    if (my.signal.aborted) return;
+    status(i ? `搜尋中…（換第 ${i+1} 台資料伺服器）` : '搜尋中…');
+    const tc = new AbortController();
+    const stop = () => tc.abort();
+    my.signal.addEventListener('abort', stop);
+    const t = setTimeout(stop, PER_TRY_MS);
+    try {
+      const res = await fetch(ep, {method:'POST', body:'data=' + encodeURIComponent(q), signal:tc.signal, headers:{'Content-Type':'application/x-www-form-urlencoded'}});
+      if (!res.ok) throw new Error(res.status);
+      const js = await res.json();
+      clearTimeout(t); my.signal.removeEventListener('abort', stop);
+      if (my.signal.aborted) return;
+      if (js.remark && !(js.elements || []).length) throw new Error('busy');
+      lastServer = i + 1;
+      items = js.elements.map(e => {
+        const t = e.tags || {};
+        const lat = e.lat ?? e.center?.lat, lng = e.lon ?? e.center?.lon;
+        return {id:e.type + e.id, lat, lng, t, fee:feeOf(t), name:nameOf(t), tags:tagsOf(t)};
+      }).filter(p => p.lat != null);
+      if (items.length) cache.set(bb, items);
+      draw();
+      return;
+    } catch(err){
+      clearTimeout(t); my.signal.removeEventListener('abort', stop);
+      if (my.signal.aborted) return;
+    }
+  }
+  status('搜尋失敗：資料伺服器都忙碌中，請稍後拖曳一下地圖重試');
+}
+
+function visible(){
+  const f = {free:$('fFree').checked, unk:$('fUnk').checked, paid:$('fPaid').checked};
+  const wc = $('fWc').checked;
+  const c = me || map.getCenter();
+  return items.filter(p => f[p.fee] && (!wc || p.tags.includes('♿ 無障礙')))
+    .map(p => ({...p, d:dist(c, p)}))
+    .sort((a, b) => a.d - b.d);
+}
+
+function popupHtml(p){
+  return `<strong>${esc(p.name)}</strong><br>${p.fee==='free'?'免費':p.fee==='paid'?'收費':'未標示是否收費'}` +
+    (p.tags.length ? '<br>' + p.tags.map(esc).join('・') : '') +
+    `<br><a href="${navUrl(p)}" target="_blank" rel="noopener">步行導航 →</a>`;
+}
+
+function draw(){
+  layer.clearLayers();
+  const list = visible();
+  for (const p of list){
+    L.circleMarker([p.lat, p.lng], {radius:p.id===selected?11:8, weight:2, color:'#fff', fillColor:COL[p.fee], fillOpacity:1})
+      .bindPopup(popupHtml(p)).on('click', () => pick(p.id, false)).addTo(layer);
+  }
+  render(list);
+}
+
+function render(list = visible()){
+  const n = list.filter(p => p.fee === 'free').length;
+  const hidden = items.length - list.length;
+  if (map.getZoom() >= MIN_ZOOM) status(list.length
+    ? `找到 ${list.length} 處（明確免費 ${n} 處），依${me?'與你的':'與地圖中心的'}距離排序` + (hidden ? `；另有 ${hidden} 處被篩選隱藏` : '')
+    : items.length
+      ? `附近有 ${items.length} 處，但都被篩選隱藏了。請把「免費」和「未標示」打勾`
+      : `資料伺服器回傳 0 筆（第 ${lastServer} 台），請拖曳一下地圖重試`);
+  $('list').innerHTML = list.length ? list.slice(0, 80).map(p => `
+    <li data-id="${esc(p.id)}" class="${p.id===selected?'on':''}">
+      <span class="nm"><i class="dot" style="background:${COL[p.fee]}"></i>${esc(p.name)}</span>
+      <span class="dist">${fmtD(p.d)}</span>
+      ${p.tags.length ? `<span class="tags">${p.tags.map(x => `<b>${esc(x)}</b>`).join('')}</span>` : ''}
+      <span class="nav"><a href="${navUrl(p)}" target="_blank" rel="noopener">步行導航 →</a></span>
+    </li>`).join('') : '<div class="empty">目前沒有可顯示的廁所。</div>';
+}
+
+function pick(id, fly = true){
+  selected = id;
+  const p = items.find(x => x.id === id);
+  if (p && fly){ map.panTo([p.lat, p.lng]); }
+  draw();
+  layer.eachLayer(m => { const ll = m.getLatLng(); if (p && ll.lat === p.lat && ll.lng === p.lng) m.openPopup(); });
+  const el = document.querySelector(`#list li[data-id="${CSS.escape(id)}"]`);
+  if (el) el.scrollIntoView({block:'nearest'});
+}
+
+$('list').addEventListener('click', e => {
+  if (e.target.closest('a')) return;
+  const li = e.target.closest('li'); if (li) pick(li.dataset.id);
+});
+['fFree','fUnk','fPaid','fWc'].forEach(id => $(id).addEventListener('change', draw));
+
+map.on('moveend', () => {
+  const c = map.getCenter();
+  try { localStorage.setItem('tf-view', JSON.stringify({lat:c.lat, lng:c.lng, z:map.getZoom()})) } catch(e){}
+  clearTimeout(timer); timer = setTimeout(query, 500);
+});
+
+function locate(){
+  if (!navigator.geolocation){ status('這個瀏覽器不支援定位，請直接拖曳地圖'); return; }
+  status('定位中…');
+  navigator.geolocation.getCurrentPosition(pos => {
+    me = {lat:pos.coords.latitude, lng:pos.coords.longitude};
+    if (meMarker) meMarker.remove();
+    meMarker = L.circleMarker([me.lat, me.lng], {radius:9, weight:3, color:'#fff', fillColor:'#1240e0', fillOpacity:1}).bindTooltip('你在這裡').addTo(map);
+    map.setView([me.lat, me.lng], 15);
+  }, err => {
+    status(err.code === 1 ? '未允許定位。請在瀏覽器設定中允許，或直接拖曳地圖' : '無法取得位置，請直接拖曳地圖');
+    query();
+  }, {enableHighAccuracy:true, timeout:10000, maximumAge:60000});
+}
+$('locate').addEventListener('click', locate);
+
+locate();
+}
+</script>
+</body>
+</html>
