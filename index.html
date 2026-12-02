@@ -62,7 +62,7 @@ li.on .nav{display:block}
 </head>
 <body>
 <header>
-  <h1>附近免費廁所 <span style="font-size:12px;font-weight:400;opacity:.7">v4</span><small>自動搜尋地圖中心周圍 1.5～3 公里</small></h1>
+  <h1>附近免費廁所 <span style="font-size:12px;font-weight:400;opacity:.7">v5</span><small>即時搜尋周圍 3 公里</small></h1>
   <button class="locate" id="locate" type="button">◎ 定位我</button>
 </header>
 <main>
@@ -87,7 +87,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const COL = {free:'#0a8f5a', paid:'#e0660f', unk:'#8a90a0'};
 const ENDPOINTS = ['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
-const PER_TRY_MS = 12000;
+const PER_TRY_MS = 25000;
 const MIN_ZOOM = 13;
 
 const start = (() => { try { return JSON.parse(localStorage.getItem('tf-view')) } catch(e){ return null } })() || {lat:24.1477, lng:120.6736, z:15};
@@ -95,8 +95,7 @@ const map = L.map('map', {zoomControl:true}).setView([start.lat, start.lng], sta
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
 const layer = L.layerGroup().addTo(map);
 
-let me = null, meMarker = null, items = [], selected = null, ctrl = null, timer = null, lastServer = 0;
-const cache = new Map();
+let me = null, meMarker = null, items = [], selected = null, ctrl = null, timer = null, lastServer = 0, lastErr = '';
 
 function status(t){ $('status').textContent = t; }
 
@@ -129,47 +128,51 @@ function dist(a, b){
 const fmtD = m => m < 1000 ? Math.round(m) + ' m' : (m/1000).toFixed(1) + ' km';
 const navUrl = p => `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=walking`;
 
+let area = null, busy = false, again = false;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 async function query(){
-  if (map.getZoom() < MIN_ZOOM){ layer.clearLayers(); items = []; render(); status('請放大地圖以搜尋這一區的廁所'); return; }
-  const b = map.getBounds(), c = map.getCenter();
-  const half = dist(c, b.getNorthEast());
-  const R = Math.round(Math.min(3000, Math.max(1500, half)) / 250) * 250;
-  const lat = c.lat.toFixed(3), lng = c.lng.toFixed(3);
-  const bb = `${lat},${lng},${R}`;
-  if (cache.has(bb)){ items = cache.get(bb); draw(); return; }
+  if (map.getZoom() < MIN_ZOOM){ layer.clearLayers(); render([]); status('請放大地圖，才會搜尋這一區的廁所'); return; }
+  const c = map.getCenter(), b = map.getBounds();
+  const view = Math.min(dist(c, b.getNorthEast()), 3000);
+  if (area && dist(area, c) + view <= area.R){ items = area.items; draw(); return; }
+  if (busy){ again = true; return; }
+  busy = true;
+  const R = Math.max(3000, Math.round(view / 500) * 500 + 1000);
+  const lat = +c.lat.toFixed(4), lng = +c.lng.toFixed(4);
   const ar = `(around:${R},${lat},${lng})`;
-  const q = `[out:json][timeout:15];(nwr["amenity"="toilets"]${ar};nwr["toilets"="yes"]${ar};);out center tags 400;`;
-  if (ctrl) ctrl.abort();
-  const my = ctrl = new AbortController();
+  const q = `[out:json][timeout:25];(nwr["amenity"="toilets"]${ar};nwr["toilets"="yes"]${ar};);out center tags 500;`;
+  let ok = false;
   for (const [i, ep] of ENDPOINTS.entries()){
-    if (my.signal.aborted) return;
-    status(i ? `搜尋中…（換第 ${i+1} 台資料伺服器）` : '搜尋中…');
+    const t0 = Date.now();
+    const tick = setInterval(() => status(`搜尋周圍 ${R/1000} 公里…（第 ${i+1} 台伺服器，${Math.round((Date.now()-t0)/1000)} 秒）`), 1000);
+    status(`搜尋周圍 ${R/1000} 公里…（第 ${i+1} 台伺服器）`);
     const tc = new AbortController();
-    const stop = () => tc.abort();
-    my.signal.addEventListener('abort', stop);
-    const t = setTimeout(stop, PER_TRY_MS);
+    const to = setTimeout(() => tc.abort(), PER_TRY_MS);
     try {
       const res = await fetch(ep, {method:'POST', body:'data=' + encodeURIComponent(q), signal:tc.signal, headers:{'Content-Type':'application/x-www-form-urlencoded'}});
-      if (!res.ok) throw new Error(res.status);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
       const js = await res.json();
-      clearTimeout(t); my.signal.removeEventListener('abort', stop);
-      if (my.signal.aborted) return;
       if (js.remark && !(js.elements || []).length) throw new Error('busy');
       lastServer = i + 1;
-      items = js.elements.map(e => {
+      const got = js.elements.map(e => {
         const t = e.tags || {};
-        const lat = e.lat ?? e.center?.lat, lng = e.lon ?? e.center?.lon;
-        return {id:e.type + e.id, lat, lng, t, fee:feeOf(t), name:nameOf(t), tags:tagsOf(t)};
+        const la = e.lat ?? e.center?.lat, ln = e.lon ?? e.center?.lon;
+        return {id:e.type + e.id, lat:la, lng:ln, t, fee:feeOf(t), name:nameOf(t), tags:tagsOf(t)};
       }).filter(p => p.lat != null);
-      if (items.length) cache.set(bb, items);
-      draw();
-      return;
+      area = {lat, lng, R, items:got};
+      items = got;
+      ok = true;
     } catch(err){
-      clearTimeout(t); my.signal.removeEventListener('abort', stop);
-      if (my.signal.aborted) return;
-    }
+      lastErr = `第 ${i+1} 台：${err.name === 'AbortError' ? '逾時' : err.message}`;
+    } finally { clearTimeout(to); clearInterval(tick); }
+    if (ok) break;
+    await sleep(1500);
   }
-  status('搜尋失敗：資料伺服器都忙碌中，請稍後拖曳一下地圖重試');
+  busy = false;
+  if (ok) draw();
+  else status(`搜尋失敗（${lastErr}）。伺服器可能暫時忙碌，請 1 分鐘後按「定位我」重試`);
+  if (again){ again = false; query(); }
 }
 
 function visible(){
@@ -204,7 +207,7 @@ function render(list = visible()){
     ? `找到 ${list.length} 處（明確免費 ${n} 處），依${me?'與你的':'與地圖中心的'}距離排序` + (hidden ? `；另有 ${hidden} 處被篩選隱藏` : '')
     : items.length
       ? `附近有 ${items.length} 處，但都被篩選隱藏了。請把「免費」和「未標示」打勾`
-      : `資料伺服器回傳 0 筆（第 ${lastServer} 台），請拖曳一下地圖重試`);
+      : `周圍 ${area ? area.R/1000 : 3} 公里內沒有廁所資料，試著拖曳到別處`);
   $('list').innerHTML = list.length ? list.slice(0, 80).map(p => `
     <li data-id="${esc(p.id)}" class="${p.id===selected?'on':''}">
       <span class="nm"><i class="dot" style="background:${COL[p.fee]}"></i>${esc(p.name)}</span>
@@ -228,12 +231,18 @@ $('list').addEventListener('click', e => {
   if (e.target.closest('a')) return;
   const li = e.target.closest('li'); if (li) pick(li.dataset.id);
 });
-['fFree','fUnk','fPaid','fWc'].forEach(id => $(id).addEventListener('change', draw));
+const FIDS = ['fFree','fUnk','fPaid','fWc'];
+try { const sv = JSON.parse(localStorage.getItem('tf-filters') || 'null'); if (sv) FIDS.forEach(id => { if (id in sv) $(id).checked = sv[id]; }); } catch(e){}
+if (!$('fFree').checked && !$('fUnk').checked && !$('fPaid').checked){ $('fFree').checked = $('fUnk').checked = true; }
+FIDS.forEach(id => $(id).addEventListener('change', () => {
+  try { localStorage.setItem('tf-filters', JSON.stringify(Object.fromEntries(FIDS.map(k => [k, $(k).checked])))); } catch(e){}
+  draw();
+}));
 
 map.on('moveend', () => {
   const c = map.getCenter();
   try { localStorage.setItem('tf-view', JSON.stringify({lat:c.lat, lng:c.lng, z:map.getZoom()})) } catch(e){}
-  clearTimeout(timer); timer = setTimeout(query, 500);
+  clearTimeout(timer); timer = setTimeout(query, 800);
 });
 
 function locate(){
@@ -249,7 +258,7 @@ function locate(){
     query();
   }, {enableHighAccuracy:true, timeout:10000, maximumAge:60000});
 }
-$('locate').addEventListener('click', locate);
+$('locate').addEventListener('click', () => { area = null; locate(); });
 
 locate();
 }
